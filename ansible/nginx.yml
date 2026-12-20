@@ -1,0 +1,100 @@
+---
+- name: Установка nginx и HTML-страницы
+  hosts: web
+  become: true
+
+  vars:
+    site_name: demo
+    site_port: 80
+    site_root: /var/www/demo
+    site_title: "Terraform + Ansible"
+
+  pre_tasks:
+    - name: Ждём, пока ВМ станет доступна по SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Ждём окончания cloud-init
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+
+    - name: Собираем факты о ВМ
+      ansible.builtin.setup:
+
+  tasks:
+    - name: Установить nginx
+      ansible.builtin.apt:
+        name: nginx
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Каталог сайта
+      ansible.builtin.file:
+        path: "{{ site_root }}"
+        state: directory
+        owner: www-data
+        group: www-data
+        mode: "0755"
+
+    - name: HTML-страница из шаблона
+      ansible.builtin.template:
+        src: templates/index.html.j2
+        dest: "{{ site_root }}/index.html"
+        owner: www-data
+        group: www-data
+        mode: "0644"
+
+    - name: Конфиг сайта
+      ansible.builtin.template:
+        src: templates/site.conf.j2
+        dest: "/etc/nginx/sites-available/{{ site_name }}.conf"
+        mode: "0644"
+      notify: Reload nginx
+
+    - name: Включить сайт
+      ansible.builtin.file:
+        src: "/etc/nginx/sites-available/{{ site_name }}.conf"
+        dest: "/etc/nginx/sites-enabled/{{ site_name }}.conf"
+        state: link
+      notify: Reload nginx
+
+    - name: Выключить сайт по умолчанию
+      ansible.builtin.file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      notify: Reload nginx
+
+    - name: nginx запущен и в автозагрузке
+      ansible.builtin.service:
+        name: nginx
+        state: started
+        enabled: true
+
+    - name: Применить конфиг сейчас, а не в конце play
+      ansible.builtin.meta: flush_handlers
+
+    - name: Проверить, что страница отдаётся
+      ansible.builtin.uri:
+        url: "http://localhost:{{ site_port }}"
+        return_content: true
+      register: page
+      retries: 5
+      delay: 2
+      until: page.status == 200
+
+    - name: Адрес сайта
+      ansible.builtin.debug:
+        msg: "Сайт доступен: http://{{ ansible_default_ipv4.address }}:{{ site_port }}"
+
+  handlers:
+    - name: Проверить конфиг nginx
+      ansible.builtin.command: nginx -t
+      changed_when: false
+      listen: Reload nginx
+
+    - name: Перезагрузить nginx
+      ansible.builtin.service:
+        name: nginx
+        state: reloaded
+      listen: Reload nginx
